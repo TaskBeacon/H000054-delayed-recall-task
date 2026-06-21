@@ -1,0 +1,21 @@
+id: H000054
+slug: delayed-recall-task
+title: Delayed Recall Task
+acquisition: behavior
+variant: html
+cognitive_domain:
+  - memory
+  - episodic_memory
+  - attention
+maturity: draft
+version:
+  release_tag: v0.1.0-dev
+contracts:
+  taps: v0.2.0
+evidence:
+  - references/alignment-matrix.md
+  - references/validation-checklist.md
+maintainer: []
+runtime:
+  profile: web
+short_description: Browser companion for delayed recall, preserving sequence encoding, context tones, distractor arrows, order/distance/source probes, and summaries.
