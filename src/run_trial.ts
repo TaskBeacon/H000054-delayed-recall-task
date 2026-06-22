@@ -1,6 +1,6 @@
 import { TrialBuilder, set_trial_context, type StimBank, type TaskSettings } from "psyflow-web";
 
-import type { EncodingItem, MemoryPair, SequencePlan, SourceProbe } from "./utils";
+import { formatMs, formatPct, type EncodingItem, type MemoryPair, type SequencePlan, type SourceProbe } from "./utils";
 
 type DrSettings = TaskSettings & Record<string, unknown>;
 
@@ -22,6 +22,110 @@ function finalizeCapture(helpers: any, snapshot: any, unitLabel: string, prefix:
   helpers.setTrialState(`${prefix}_response`, response);
   helpers.setTrialState(`${prefix}_rt`, typeof state.rt === "number" ? state.rt : null);
   helpers.setTrialState(`${prefix}_correct`, state.hit === true);
+}
+
+function responseRecord(snapshot: any, unitLabel: string): { responded: boolean; response_key: string; response_rt: number | null; response_correct: boolean; timed_out: boolean } {
+  const state = snapshot.units[unitLabel] ?? {};
+  const response = String(state.response ?? "").toLowerCase();
+  const responseRt = typeof state.rt === "number" && Number.isFinite(state.rt) ? state.rt : null;
+  return {
+    responded: response.length > 0,
+    response_key: response,
+    response_rt: responseRt,
+    response_correct: state.hit === true,
+    timed_out: response.length === 0
+  };
+}
+
+function meanBool(records: Array<Record<string, unknown>>, key: string): number {
+  return records.length > 0 ? records.filter((record) => record[key] === true).length / records.length : 0;
+}
+
+function meanNumber(values: Array<number | null>): number | null {
+  const finite = values.filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return finite.length > 0 ? finite.reduce((sum, value) => sum + value, 0) / finite.length : null;
+}
+
+function sequenceDuration(snapshot: any): number | null {
+  const times = Object.values(snapshot.units ?? {}).flatMap((unit: any) => [
+    typeof unit?.onset_time_global === "number" ? unit.onset_time_global : null,
+    typeof unit?.close_time_global === "number" ? unit.close_time_global : null
+  ]).filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+  return times.length > 1 ? Math.max(...times) - Math.min(...times) : null;
+}
+
+function computeSequenceMetrics(snapshot: any, plan: SequencePlan): Record<string, unknown> {
+  const encodingRecords = plan.encoding_items.map((item) => ({
+    ...responseRecord(snapshot, `encoding_item_${item.item_index}`),
+    stage: "encoding_item",
+    probe_type: "encoding",
+    item_index: item.item_index,
+    object_label: item.object_label,
+    object_context: item.object_context,
+    correct_key: item.correct_key
+  }));
+  const distractorRecords = plan.distractor_items.map((arrow) => ({
+    ...responseRecord(snapshot, `distractor_${arrow.trial_index}`),
+    stage: "distractor_task",
+    probe_type: "distractor",
+    trial_index: arrow.trial_index,
+    arrow_symbol: arrow.arrow_symbol,
+    correct_key: arrow.correct_key
+  }));
+  const orderRecords = plan.memory_pairs.map((pair) => ({
+    ...responseRecord(snapshot, `order_${pair.pair_index}`),
+    stage: "temporal_order_probe",
+    probe_type: "order",
+    pair_index: pair.pair_index,
+    pair_type: pair.pair_type,
+    lag: pair.lag,
+    correct_key: pair.correct_key
+  }));
+  const distanceRecords = plan.memory_pairs.map((pair) => {
+    const record = responseRecord(snapshot, `distance_${pair.pair_index}`);
+    return {
+      ...record,
+      stage: "temporal_distance_probe",
+      probe_type: "distance",
+      pair_index: pair.pair_index,
+      pair_type: pair.pair_type,
+      lag: pair.lag,
+      distance_bucket: pair.distance_bucket,
+      distance_bucket_match: record.response_correct
+    };
+  });
+  const sourceRecords = plan.source_pairs.map((source) => ({
+    ...responseRecord(snapshot, `source_${source.item_index}`),
+    stage: "source_memory_probe",
+    probe_type: "source",
+    item_index: source.item_index,
+    object_label: source.object_label,
+    tone_ear: source.tone_ear,
+    correct_key: source.correct_key
+  }));
+  const allRecords = [...encodingRecords, ...distractorRecords, ...orderRecords, ...distanceRecords, ...sourceRecords];
+  const sameOrderRecords = orderRecords.filter((record) => record.pair_type === "same_context");
+  const boundaryOrderRecords = orderRecords.filter((record) => record.pair_type === "boundary_spanning");
+  const meanRtS = meanNumber(allRecords.map((record) => record.response_rt));
+
+  return {
+    encoding_records: encodingRecords,
+    distractor_records: distractorRecords,
+    order_records: orderRecords,
+    distance_records: distanceRecords,
+    source_records: sourceRecords,
+    encoding_accuracy: meanBool(encodingRecords, "response_correct"),
+    distractor_accuracy: meanBool(distractorRecords, "response_correct"),
+    order_accuracy: meanBool(orderRecords, "response_correct"),
+    same_order_accuracy: meanBool(sameOrderRecords, "response_correct"),
+    boundary_order_accuracy: meanBool(boundaryOrderRecords, "response_correct"),
+    distance_bucket_match_rate: meanBool(distanceRecords, "distance_bucket_match"),
+    source_accuracy: meanBool(sourceRecords, "response_correct"),
+    mean_rt_s: meanRtS,
+    mean_rt_ms: meanRtS == null ? null : meanRtS * 1000,
+    total_timeouts: allRecords.filter((record) => record.timed_out).length,
+    sequence_duration_s: sequenceDuration(snapshot)
+  };
 }
 
 export function runTrial(trial: TrialBuilder, plan: SequencePlan, options: { settings: DrSettings; stimBank: StimBank }): TrialBuilder {
@@ -76,7 +180,18 @@ export function runTrial(trial: TrialBuilder, plan: SequencePlan, options: { set
     captureUnit(trial, `source_${source.item_index}`, [stimBank.get("source_card_frame"), stimBank.get_and_format("source_card_text", { object_label: source.object_label }), stimBank.get("source_prompt_text"), stimBank.get("source_left_label"), stimBank.get("source_right_label")], sourceKeys, source.correct_key, sourceDuration, { condition_id: plan.condition_id, probe_type: "source", object_label: source.object_label, tone_ear: source.tone_ear, correct_key: source.correct_key });
   }
 
-  const summary = trial.unit("sequence_summary").addStim(stimBank.get_and_format("sequence_summary_text", { sequence_label: plan.summary_label, encoding_accuracy: "see data", same_order_accuracy: "see data", boundary_order_accuracy: "see data", source_accuracy: "see data", mean_rt_ms: "see data", next_step_label: plan.next_step_label }));
+  const summary = trial.unit("sequence_summary").addStim((snapshot) => {
+    const metrics = computeSequenceMetrics(snapshot, plan);
+    return stimBank.get_and_format("sequence_summary_text", {
+      sequence_label: plan.summary_label,
+      encoding_accuracy: formatPct(metrics.encoding_accuracy),
+      same_order_accuracy: formatPct(metrics.same_order_accuracy),
+      boundary_order_accuracy: formatPct(metrics.boundary_order_accuracy),
+      source_accuracy: formatPct(metrics.source_accuracy),
+      mean_rt_ms: formatMs(metrics.mean_rt_ms),
+      next_step_label: plan.next_step_label
+    });
+  });
   set_trial_context(summary, { trial_id: trial.trial_id, phase: "sequence_summary", deadline_s: null, valid_keys: ["space"], block_id: trial.block_id, condition_id: plan.condition_id, task_factors: { stage: "sequence_summary", sequence_index: plan.sequence_index }, stim_id: "sequence_summary_text" });
   summary.waitAndContinue({ keys: ["space"] });
 
@@ -87,6 +202,8 @@ export function runTrial(trial: TrialBuilder, plan: SequencePlan, options: { set
       finalizeCapture(helpers, snapshot, `distance_${pair.pair_index}`, `distance_${pair.pair_index}`);
     }
     for (const source of plan.source_pairs) finalizeCapture(helpers, snapshot, `source_${source.item_index}`, `source_${source.item_index}`);
+    const metrics = computeSequenceMetrics(snapshot, plan);
+    for (const [key, value] of Object.entries(metrics)) helpers.setTrialState(key, value);
   });
 
   return trial;

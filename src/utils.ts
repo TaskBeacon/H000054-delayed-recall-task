@@ -78,7 +78,33 @@ function boolValue(value: unknown): boolean {
   return value === true || value === 1 || String(value).toLowerCase() === "true";
 }
 
+function numericValue(value: unknown): number | null {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function meanMetric(rows: Array<Record<string, unknown>>, key: string): number | null {
+  const values = rows.map((row) => numericValue(row[key])).filter((value): value is number => value != null);
+  return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
+}
+
 export function summarizeRows(rows: Array<Record<string, unknown>>): Record<string, unknown> {
+  const sequenceRows = rows.filter((row) => row.encoding_accuracy !== undefined || row.mean_rt_s !== undefined);
+  if (sequenceRows.length > 0) {
+    const meanRtS = meanMetric(sequenceRows, "mean_rt_s");
+    return {
+      encoding_accuracy: formatPct(meanMetric(sequenceRows, "encoding_accuracy")),
+      order_accuracy: formatPct(meanMetric(sequenceRows, "order_accuracy")),
+      same_order_accuracy: formatPct(meanMetric(sequenceRows, "same_order_accuracy")),
+      boundary_order_accuracy: formatPct(meanMetric(sequenceRows, "boundary_order_accuracy")),
+      source_accuracy: formatPct(meanMetric(sequenceRows, "source_accuracy")),
+      mean_rt_ms: formatMs(meanRtS == null ? null : meanRtS * 1000),
+      total_timeouts: sequenceRows.reduce((sum, row) => sum + Number(row.total_timeouts ?? 0), 0),
+      total_sequences: new Set(sequenceRows.map((row) => row.block_id)).size,
+      total_elapsed_min: "n/a"
+    };
+  }
+
   const enc = rows.filter((row) => String(row.probe_type) === "encoding");
   const order = rows.filter((row) => String(row.probe_type) === "order");
   const source = rows.filter((row) => String(row.probe_type) === "source");
